@@ -37,6 +37,21 @@ unsigned char kbdus[128] = {
   '\\', 'z', 'x', 'c', 'v', 'b', 'n', 'm', ',', '.', '/',   0, '*',   0, ' ', 0
 };
 
+void check_space_limit(void) {
+  if (video_index < 4000) { return; }
+
+  char *video_memory = (char*)0xB8000;
+  for (int i = 0; i < 3840; i++) {
+    video_memory[i] = video_memory[i + 160];
+  }
+
+  for (int i = 3840; i < 4000; i += 2) {
+    video_memory[i] = ' ';
+    video_memory[i + 1] = 0x07;
+  }
+
+  video_index = 3840;
+}
 
 void update_cursor(void) {
     unsigned short position = video_index / 2;
@@ -81,6 +96,7 @@ void keyboard_handler(void) {
         }
         break;
     }
+    check_space_limit();
     update_cursor();
   }
   outb(0x20, 0x20);
