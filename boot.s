@@ -3,6 +3,7 @@ bits 32
 extern kmain, exception_handler_c
 global _start, set_gdt, load_idt, default_exception_handler
 global exception_handler_0, exception_handler_13, exception_handler_20, exception_handler_21
+global load_page_directory, enable_paging
 
 section .multiboot
     align 4
@@ -86,6 +87,17 @@ all_interrupts_stub:
     add esp, 8
     sti
     iretd
+
+load_page_directory:
+    mov eax, [esp+4]
+    mov cr3, eax
+    ret
+
+enable_paging:
+    mov eax, cr0
+    or eax, 0x80000000
+    mov cr0, eax
+    ret
 
 section .data
 align 4
