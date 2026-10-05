@@ -1,6 +1,3 @@
-extern void set_gdt(unsigned short limit, unsigned int base);
-extern void load_idt(unsigned int idt_ptr);
-
 // ---------- entry -----------
 
 static inline void outb(unsigned short port, unsigned char val) {
@@ -30,38 +27,69 @@ void pic_remap(void) {
     outb(0xA1, 0xFF);
 }
 
-// --------- keyboard -----------
-
-unsigned char kbdus[128] = {
-    0,  27, '1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '-', '=', '\b',
-  '\t', 'q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p', '[', ']', '\n',
-    0, 'a', 's', 'd', 'f', 'g', 'h', 'j', 'k', 'l', ';', '\'', '`',   0,
- '\\', 'z', 'x', 'c', 'v', 'b', 'n', 'm', ',', '.', '/',   0, '*',   0, ' ', 0
-};
+// --------- keyboard, cursor -----------
 
 int video_index=0;
+unsigned char kbdus[128] = {
+  0,  27, '1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '-', '=', '\b',
+  '\t', 'q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p', '[', ']', '\n',
+  0, 'a', 's', 'd', 'f', 'g', 'h', 'j', 'k', 'l', ';', '\'', '`',   0,
+  '\\', 'z', 'x', 'c', 'v', 'b', 'n', 'm', ',', '.', '/',   0, '*',   0, ' ', 0
+};
+
+
+void update_cursor(void) {
+    unsigned short position = video_index / 2;
+
+    outb(0x3D4, 0x0F);
+    outb(0x3D5, (unsigned char)(position & 0xFF));
+    outb(0x3D4, 0x0E);
+    outb(0x3D5, (unsigned char)((position >> 8) & 0xFF));
+}
 
 void keyboard_handler(void) {
-    unsigned char scancode = inb(0x60);
-    char *video_memory = (char*)0xB8000;
+  unsigned char scancode = inb(0x60);
+  char *video_memory = (char*)0xB8000;
 
-    if (scancode < 128) {
-        if (scancode == 0x1C) {
-            video_index = ((video_index / 160) + 1) * 160;
-        } else {
-            unsigned char ascii = kbdus[scancode];
-            if (ascii != 0) {
-                video_memory[video_index] = ascii;
-                video_memory[video_index + 1] = 0x0E;
-                video_index += 2;
-            }
+  if (scancode < 128) {
+    switch (scancode) {
+      case 0x1C:
+        video_index = ((video_index / 160) + 1) * 160;
+        break;
+      case 0x0E:
+        if (video_index > 0) {
+            video_index -= 2;
+            video_memory[video_index] = ' ';
+            video_memory[video_index + 1] = 0x07;
         }
+        break;
+      case 0x0F:
+        for (int i = 0; i < 4; i++) {
+          video_memory[video_index] = ' ';
+          video_memory[video_index + 1] = 0x0E;
+          video_index += 2;
+        }
+        break;
+      default:
+        {
+          unsigned char ascii = kbdus[scancode];
+          if (ascii != 0) {
+            video_memory[video_index] = ascii;
+            video_memory[video_index + 1] = 0x0E;
+            video_index += 2;
+          }
+        }
+        break;
     }
-
-    outb(0x20, 0x20);
+    update_cursor();
+  }
+  outb(0x20, 0x20);
 }
 
 // --------- gdt -----------
+
+extern void set_gdt(unsigned short limit, unsigned int base);
+extern void load_idt(unsigned int idt_ptr);
 
 struct GdtDescriptor {
     unsigned short limit_low;
@@ -136,6 +164,7 @@ void exception_handler_c(unsigned int interrupt_number) {
     }
 }
 
+extern void default_exception_handler(void);
 extern void exception_handler_0(void);
 extern void exception_handler_13(void);
 extern void exception_handler_20(void);
@@ -146,7 +175,7 @@ void init_idt(void) {
     idtr.base  = (unsigned long)&idt;
 
     for (int i = 0; i < 256; i++) {
-        encode_idt_entry(i, (unsigned long)exception_handler_0, 0x8E);
+        encode_idt_entry(i, (unsigned long)default_exception_handler, 0x8E);
     }
 
     encode_idt_entry(0,  (unsigned long)exception_handler_0,  0x8E);
@@ -172,6 +201,7 @@ void kmain(void) {
     }
 
     video_index = 0;
+    update_cursor();
 
     __asm__ __volatile__("sti");
 
