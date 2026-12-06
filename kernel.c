@@ -1,160 +1,17 @@
-int video_index=0;
+#include "drivers/io.h"
+#include "drivers/keyboard.h"
+#include "drivers/pic.h"
+#include "tty/tty.h"
+#include "multiboot.h"
+#include "mm/pmm.h"
+#include "mm/vmm.h"
+#include "mm/heap.h"
+#include <stdint.h>
 
-// ---------- entry -----------
+#define PAGE_PRESENT  (1u << 0)
+#define PAGE_WRITABLE (1u << 1)
 
-static inline void outb(unsigned short port, unsigned char val) {
-    __asm__ __volatile__ ( "outb %0, %1" : : "a"(val), "Nd"(port) );
-}
-
-static inline unsigned char inb(unsigned short port) {
-    unsigned char ret;
-    __asm__ __volatile__ ( "inb %1, %0" : "=a"(ret) : "Nd"(port) );
-    return ret;
-}
-
-void pic_remap(void) {
-    outb(0x20, 0x11);
-    outb(0xA0, 0x11);
-
-    outb(0x21, 0x20);
-    outb(0xA1, 0x28);
-
-    outb(0x21, 0x04);
-    outb(0xA1, 0x02);
-
-    outb(0x21, 0x01);
-    outb(0xA1, 0x01);
-
-    outb(0x21, 0xFD);
-    outb(0xA1, 0xFF);
-}
-
-// ------------ TTY -----------
-
-struct TTY {
-  char buffer[4000];
-  int video_index;
-};
-struct TTY terminals[3];
-int current_tty = 0;
-
-void update_cursor(void) {
-    unsigned short position = video_index / 2;
-
-    outb(0x3D4, 0x0F);
-    outb(0x3D5, (unsigned char)(position & 0xFF));
-    outb(0x3D4, 0x0E);
-    outb(0x3D5, (unsigned char)((position >> 8) & 0xFF));
-}
-
-void switch_tty(unsigned int tty){
-  if (tty == current_tty) {
-    return;
-  }
-  char *video_memory = (char*)0xB8000;
-  for (int i = 0; i < 4000; i++) {
-    terminals[current_tty].buffer[i] = video_memory[i];
-  }
-  terminals[current_tty].video_index = video_index;
-
-  current_tty = tty;
-
-  for (int i = 0; i < 4000; i++) {
-    video_memory[i] = terminals[current_tty].buffer[i];
-  }
-  video_index = terminals[current_tty].video_index;
-
-  update_cursor();
-}
-
-void init_all_ttys(void) {
-  for (int t = 0; t < 3; t++) {
-    for (int i = 0; i < 4000; i += 2) {
-      terminals[t].buffer[i] = ' ';
-      terminals[t].buffer[i + 1] = 0x07;
-    }
-    terminals[t].video_index = 0;
-  }
-  terminals[0].video_index = 4;
-}
-
-// --------- keyboard, cursor -----------
-
-unsigned char kbdus[128] = {
-  0,  27, '1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '-', '=', '\b',
-  '\t', 'q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p', '[', ']', '\n',
-  0, 'a', 's', 'd', 'f', 'g', 'h', 'j', 'k', 'l', ';', '\'', '`',   0,
-  '\\', 'z', 'x', 'c', 'v', 'b', 'n', 'm', ',', '.', '/',   0, '*',   0, ' ', 0
-};
-
-void check_space_limit(void) {
-  if (video_index < 4000) { return; }
-
-  char *video_memory = (char*)0xB8000;
-  for (int i = 0; i < 3840; i++) {
-    video_memory[i] = video_memory[i + 160];
-  }
-
-  for (int i = 3840; i < 4000; i += 2) {
-    video_memory[i] = ' ';
-    video_memory[i + 1] = 0x07;
-  }
-
-  video_index = 3840;
-}
-
-void keyboard_handler(void) {
-  unsigned char scancode = inb(0x60);
-  char *video_memory = (char*)0xB8000;
-
-  if (scancode < 128) {
-    switch (scancode) {
-      case 0x1C:
-        video_index = ((video_index / 160) + 1) * 160;
-        break;
-      case 0x0E:
-        if (video_index > 0) {
-            video_index -= 2;
-            video_memory[video_index] = ' ';
-            video_memory[video_index + 1] = 0x07;
-        }
-        break;
-      case 0x0F:
-        for (int i = 0; i < 4; i++) {
-          video_memory[video_index] = ' ';
-          video_memory[video_index + 1] = 0x0E;
-          video_index += 2;
-        }
-        break;
-
-      case 0x3B:
-        switch_tty(0);
-        break;
-      case 0x3C:
-        switch_tty(1);
-        break;
-      case 0x3D:
-        switch_tty(2);
-        break;
-
-      default:
-        {
-          unsigned char ascii = kbdus[scancode];
-          if (ascii != 0) {
-            video_memory[video_index] = ascii;
-            video_memory[video_index + 1] = 0x0E;
-            video_index += 2;
-          }
-        }
-        break;
-    }
-    check_space_limit();
-    update_cursor();
-  }
-  outb(0x20, 0x20);
-}
-
-// --------- gdt -----------
+// >> gdt
 
 extern void set_gdt(unsigned short limit, unsigned int base);
 extern void load_idt(unsigned int idt_ptr);
@@ -167,9 +24,9 @@ struct GdtDescriptor {
     unsigned char  granularity;
     unsigned char  base_high;
 } __attribute__((packed));
-struct GdtDescriptor gdt[3];
+struct GdtDescriptor gdt[5];
 
-void encode_gdt_entry(int index, unsigned int base, unsigned int limit, unsigned char access, unsigned char granularity) {
+static void encode_gdt_entry(int index, unsigned int base, unsigned int limit, unsigned char access, unsigned char granularity) {
     gdt[index].base_low     = (base & 0xFFFF);
     gdt[index].base_middle  = ((base >> 16) & 0xFF);
     gdt[index].base_high    = ((base >> 24) & 0xFF);
@@ -183,11 +40,13 @@ void init_gdt(void) {
     encode_gdt_entry(0, 0, 0, 0, 0);
     encode_gdt_entry(1, 0, 0xFFFFF, 0x9A, 0xC0);
     encode_gdt_entry(2, 0, 0xFFFFF, 0x92, 0xC0);
+    encode_gdt_entry(3, 0, 0xFFFFF, 0x9A, 0xA0);
+    encode_gdt_entry(4, 0, 0xFFFFF, 0x92, 0xA0);
 
     set_gdt(sizeof(gdt) - 1, (unsigned long)gdt);
 }
 
-// ---------- idt ----------
+// >> idt
 
 struct IdtDescriptor {
     unsigned short offset_lowerbits;
@@ -203,7 +62,7 @@ struct IdtPointer {
 struct IdtDescriptor idt[256];
 struct IdtPointer idtr;
 
-void encode_idt_entry(unsigned char vector, unsigned int handler, unsigned char flags) {
+static void encode_idt_entry(unsigned char vector, unsigned int handler, unsigned char flags) {
     idt[vector].offset_lowerbits  = (handler & 0xFFFF);
     idt[vector].offset_higherbits = ((handler >> 16) & 0xFFFF);
     idt[vector].selector          = 0x08;
@@ -226,78 +85,175 @@ void exception_handler_c(unsigned int interrupt_number) {
     } else if (interrupt_number == 0x21) {
         keyboard_handler();
         return;
-    } else {
-        video_memory[0] = '!'; video_memory[1] = 0x4F;
-        while(1) {}
     }
+
+    video_memory[0] = '!'; video_memory[1] = 0x4F;
+    while(1) {}
 }
 
 extern void default_exception_handler(void);
 extern void exception_handler_0(void);
 extern void exception_handler_13(void);
+extern void exception_handler_14(void);
 extern void exception_handler_20(void);
 extern void exception_handler_21(void);
 
-void init_idt(void){
+void page_fault_handler_c(unsigned int error_code) {
+    char *video_memory = (char*)0xB8000;
+    unsigned int cr2;
+    __asm__ __volatile__("mov %%cr2, %0" : "=r"(cr2));
+
+    char hex[] = "0123456789ABCDEF";
+    char buf[9];
+    for (int i = 7; i >= 0; i--)
+        buf[7-i] = hex[(cr2 >> (i*4)) & 0xF];
+    buf[8] = 0;
+
+    video_memory[0] = 'P'; video_memory[1] = 0x4F;
+    video_memory[2] = 'F'; video_memory[3] = 0x4F;
+    video_memory[4] = ' '; video_memory[5] = 0x4F;
+    for (int i = 0; i < 8; i++) {
+        video_memory[6 + i*2] = buf[i];
+        video_memory[6 + i*2 + 1] = 0x4F;
+    }
+
+    for (int i = 7; i >= 0; i--)
+        buf[7-i] = hex[(error_code >> (i*4)) & 0xF];
+    for (int i = 0; i < 8; i++) {
+        video_memory[30 + i*2] = buf[i];
+        video_memory[30 + i*2 + 1] = 0x4F;
+    }
+
+    for (int i = 0; i < 8; i++) outb(0x3F8, buf[i]);
+    outb(0x3F8, '\n');
+
+    while(1) {}
+}
+
+void init_idt(void) {
     idtr.limit = (sizeof(struct IdtDescriptor) * 256) - 1;
     idtr.base  = (unsigned long)&idt;
 
-    for (int i = 0; i < 256; i++) {
+    for (int i = 0; i < 256; i++)
         encode_idt_entry(i, (unsigned long)default_exception_handler, 0x8E);
-    }
 
-    encode_idt_entry(0,  (unsigned long)exception_handler_0,  0x8E);
-    encode_idt_entry(13, (unsigned long)exception_handler_13, 0x8E);
-    encode_idt_entry(0x20,  (unsigned long)exception_handler_20, 0x8E);
-    encode_idt_entry(0x21,  (unsigned long)exception_handler_21, 0x8E);
+    encode_idt_entry(0,    (unsigned long)exception_handler_0,    0x8E);
+    encode_idt_entry(13,   (unsigned long)exception_handler_13,   0x8E);
+    encode_idt_entry(14,   (unsigned long)exception_handler_14,   0x8E);
+    encode_idt_entry(0x20, (unsigned long)exception_handler_20,   0x8E);
+    encode_idt_entry(0x21, (unsigned long)exception_handler_21,   0x8E);
 
     load_idt((unsigned long)&idtr);
 }
 
-// ----------- paging -----------
-extern void load_page_directory(unsigned int page_directory);
-extern void enable_paging(void);
+// >> paging init (initial identity map)
 
+extern void enable_paging(void);
+extern void load_cr3(unsigned long);
+// extern void enter_long_mode(void);
+
+// uint64_t pml4[512] __attribute__((aligned(4096)));
+// uint64_t pdpt[512] __attribute__((aligned(4096)));
 unsigned int page_directory[1024] __attribute__((aligned(4096)));
 unsigned int page_table[1024] __attribute__((aligned(4096)));
 
-void init_paging(void){
-  for(int i = 0; i < 1024; i++){
-    page_table[i] = (i*4096) | 3;
-  }
-  for(int i = 0; i < 1024; i++){
-    page_directory[i] = 0;
-  }
+void init_paging(void) {
+    for (int i = 0; i < 1024; i++)
+        page_table[i] = (i * 4096) | PAGE_PRESENT | PAGE_WRITABLE;
+    for (int i = 0; i < 1024; i++)
+        page_directory[i] = 0;
 
-  page_directory[0] = ((unsigned long)page_table) | 3;
-  load_page_directory((unsigned long)page_directory);
-  enable_paging();
+    page_directory[0] = ((unsigned long)(uintptr_t)page_table) | PAGE_PRESENT | PAGE_WRITABLE;
+
+    load_cr3((unsigned long)(uintptr_t)page_directory);
+    // enter_long_mode();
 }
 
-// ----------- kmain() -----------
+// >> helpers
 
-void clear_screen(void) {
-    char *video_memory = (char*)0xB8000;
+static void print_hex(unsigned int val) {
+    char hex[] = "0123456789ABCDEF";
+    char buf[9];
+    for (int i = 7; i >= 0; i--)
+        buf[7-i] = hex[(val >> (i*4)) & 0xF];
+    buf[8] = 0;
+    tty_puts(buf);
+}
 
-    for (int i = 0; i < 4000; i += 2) {
-        video_memory[i] = ' ';
-        video_memory[i + 1] = 0x07;
+static void print_mmap(multiboot_info_t *mbi) {
+    multiboot_mmap_entry_t *mmap = (multiboot_mmap_entry_t *)mbi->mmap_addr;
+    unsigned int mmap_end = (unsigned long)mmap + mbi->mmap_length;
+    tty_puts("Memory map:\n");
+    while ((unsigned long)mmap < mmap_end) {
+        tty_puts("  Base: 0x");
+        print_hex(mmap->base_addr_high); print_hex(mmap->base_addr_low);
+        tty_puts(" Len: 0x");
+        print_hex(mmap->length_high); print_hex(mmap->length_low);
+        tty_puts(" Type: ");
+
+        const char *type_str = "UNKNOWN";
+        if (mmap->type == 1) type_str = "AVAILABLE";
+        else if (mmap->type == 2) type_str = "RESERVED";
+        else if (mmap->type == 3) type_str = "ACPI_RECLAIM";
+        else if (mmap->type == 4) type_str = "ACPI_NVS";
+        else if (mmap->type == 5) type_str = "BAD_RAM";
+        tty_puts(type_str);
+        tty_puts("\n");
+
+        mmap = (multiboot_mmap_entry_t *)((unsigned long)mmap + mmap->size + 4);
     }
-
-    video_index = 0;
 }
 
-void kmain(void) {
+// >> kmain()
+
+void kmain(unsigned int magic, unsigned int mbi_addr) {
+    multiboot_info_t *mbi = (multiboot_info_t *)(uintptr_t)mbi_addr;
+
     init_gdt();
     init_idt();
     pic_remap();
 
-    init_all_ttys();
-    clear_screen();
+    tty_init();
+    tty_clear_screen();
+    tty_update_cursor();
 
-    char *video_memory = (char*)0xB8000;
-    update_cursor();
+    if (magic == MULTIBOOT_MAGIC && mbi && (mbi->flags & (1 << 6))) {
+        print_mmap(mbi);
+        pmm_init(mbi);
+        tty_puts("PMM: total=");
+        print_hex(pmm_get_total_pages());
+        tty_puts(" free=");
+        print_hex(pmm_get_free_pages());
+        tty_puts("\n");
+    } else {
+        tty_puts("No multiboot mmap\n");
+    }
+
+    init_paging();
+    enable_paging();
+
+    vmm_init();
+    heap_init();
+
+    void *a = kmalloc(32);
+    void *b = kmalloc(64);
+    kfree(a);
+    void *c = kmalloc(16);
+    (void)b; (void)c;
+
+    tty_puts("Kernel up\n");
 
     __asm__ __volatile__("sti");
+
     while(1) {}
 }
+
+/*
+void kmain64(void) {
+    // char *video = (char*)0xB8000;
+    // video[0] = 'O'; video[1] = 0x0F;
+    // video[2] = 'K'; video[3] = 0x0F;
+
+    while (1) {}
+}
+*/

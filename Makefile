@@ -1,20 +1,44 @@
+.PHONY: all iso run clean
+
+BUILD_DIR = build
 ASMFLAGS = -f elf32
-CFLAGS = -m32 -ffreestanding -c
+CFLAGS = -m32 -ffreestanding -fno-stack-protector -mno-sse -mno-sse2 -mno-mmx -mfpmath=387 -Iinclude -c
 LDFLAGS = -m elf_i386 -T linker.ld
 
-all: kern503.bin
+OBJS = $(BUILD_DIR)/boot.o $(BUILD_DIR)/kernel.o \
+       $(BUILD_DIR)/pic.o $(BUILD_DIR)/keyboard.o $(BUILD_DIR)/tty.o \
+       $(BUILD_DIR)/pmm.o $(BUILD_DIR)/vmm.o $(BUILD_DIR)/heap.o
 
-kern503.bin: boot.o kernel.o
-	@ld $(LDFLAGS) boot.o kernel.o -o kern503.bin
+all: iso_root/boot/kern503.bin
 
-boot.o: boot.s
-	@nasm $(ASMFLAGS) boot.s -o boot.o
+iso_root/boot/kern503.bin: $(OBJS)
+	@mkdir -p iso_root/boot
+	@ld $(LDFLAGS) $(OBJS) -o $@
 
-kernel.o: kernel.c
-	@gcc $(CFLAGS) kernel.c -o kernel.o
+$(BUILD_DIR)/boot.o: boot.s | $(BUILD_DIR)
+	@nasm $(ASMFLAGS) $< -o $@
 
-run: kern503.bin
-	@qemu-system-i386 -kernel kern503.bin
+$(BUILD_DIR)/kernel.o: kernel.c | $(BUILD_DIR)
+	@gcc $(CFLAGS) $< -o $@
+
+$(BUILD_DIR)/%.o: drivers/%.c | $(BUILD_DIR)
+	@gcc $(CFLAGS) $< -o $@
+
+$(BUILD_DIR)/%.o: tty/%.c | $(BUILD_DIR)
+	@gcc $(CFLAGS) $< -o $@
+
+$(BUILD_DIR)/%.o: mm/%.c | $(BUILD_DIR)
+	@gcc $(CFLAGS) $< -o $@
+
+$(BUILD_DIR):
+	@mkdir -p $(BUILD_DIR)
+
+iso: iso_root/boot/kern503.bin
+	@mkdir -p iso_root/boot/grub
+	@grub-mkrescue -o os.iso iso_root
+
+run: iso
+	@qemu-system-i386 -cdrom os.iso
 
 clean:
-	@rm -f *.o kern503.bin
+	@rm -rf $(BUILD_DIR) os.iso iso_root/boot/kern503.bin

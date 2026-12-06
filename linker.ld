@@ -6,13 +6,22 @@ SECTIONS
 
     .text :
     {
-      *(.multiboot)
-      *(.text)
+        *(.multiboot)
+        *(.text)
+    }
+
+    .rodata :
+    {
+        *(.rodata*)
     }
 
     .data :
-    { *(.data) }
+    {
+        *(.data)
+    }
 
     .bss :
-    { *(.bss) }
+    {
+        *(.bss)
+    }
 }
