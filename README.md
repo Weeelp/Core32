@@ -123,3 +123,7 @@ make clean
 ```
 
 Ядро собирается в `iso_root/boot/kern503.bin`, userspace — в `iso_root/boot/user.bin`, итоговый образ — `os.iso`.
+
+## Видео демонстрации
+
+[Видео запуска и тестирования ядра в QEMU](https://drive.google.com/file/d/1UtOrUs_-3qUqYUtt_HpVBmAwBwfJfbPn/view?usp=sharing)
