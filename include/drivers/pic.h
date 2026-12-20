@@ -3,4 +3,7 @@
 
 void pic_remap(void);
 
+struct driver;
+extern const struct driver pic_driver;
+
 #endif

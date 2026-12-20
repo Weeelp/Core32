@@ -1,4 +1,12 @@
+# Build artifacts
+build/
 *.o
-
 tz.md
+
+# Generated boot images
+os.iso
+iso_root/boot/kern503.bin
+iso_root/boot/user.bin
+
+# Local emulator/debug output
 cpu.log

@@ -3,4 +3,7 @@
 
 void keyboard_handler(void);
 
+struct driver;
+extern const struct driver keyboard_driver;
+
 #endif

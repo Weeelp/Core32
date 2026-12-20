@@ -43,4 +43,11 @@ typedef struct {
     unsigned int type;
 } multiboot_mmap_entry_t;
 
+typedef struct {
+    unsigned int mod_start;
+    unsigned int mod_end;
+    unsigned int string;
+    unsigned int reserved;
+} multiboot_module_t;
+
 #endif

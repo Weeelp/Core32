@@ -1,5 +1,6 @@
 #include "drivers/io.h"
 #include "drivers/keyboard.h"
+#include "drivers/driver.h"
 #include "tty/tty.h"
 
 static unsigned char kbdus[128] = {
@@ -9,6 +10,10 @@ static unsigned char kbdus[128] = {
     '\\', 'z', 'x', 'c', 'v', 'b', 'n', 'm', ',', '.', '/', 0, '*', 0, ' ', 0
 };
 
+const driver_t keyboard_driver = {
+    "keyboard", 1, 0, keyboard_handler
+};
+
 void keyboard_handler(void) {
     unsigned char scancode = inb(0x60);
 
@@ -16,12 +21,15 @@ void keyboard_handler(void) {
         switch (scancode) {
             case 0x1C:
                 tty_newline();
+                tty_input_char('\n');
                 break;
             case 0x0E:
                 tty_backspace();
+                tty_input_backspace();
                 break;
             case 0x0F:
                 tty_tab();
+                tty_input_char('\t');
                 break;
             case 0x3B:
                 tty_switch(0);
@@ -32,9 +40,16 @@ void keyboard_handler(void) {
             case 0x3D:
                 tty_switch(2);
                 break;
+            case 0x3E:
+                tty_switch(3);
+                break;
+            case 0x58:
+                __asm__ __volatile__("int $0x03");
+                break;
             default:
                 if (kbdus[scancode] != 0) {
                     tty_put_char(kbdus[scancode]);
+                    tty_input_char(kbdus[scancode]);
                 }
                 break;
         }
@@ -42,6 +57,4 @@ void keyboard_handler(void) {
         tty_check_space_limit();
         tty_update_cursor();
     }
-
-    outb(0x20, 0x20);
 }
